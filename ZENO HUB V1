@@ -210,38 +210,45 @@ local function toggleMenuAnimated()
 end
 
 do
-	local dragging = false
-	local moved = false
-	local dragStart, startPos
+	local draggingLogo = false
+	local movedLogo = false
+	local logoDragInput = nil
+	local logoDragStart = nil
+	local logoStartPos = nil
 
 	FloatLogoBtn.InputBegan:Connect(function(input)
+		if not isKeyUnlocked then return end
 		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-			dragging = true
-			moved = false
-			dragStart = input.Position
-			startPos = FloatLogoBtn.Position
-			input.Changed:Connect(function()
-				if input.UserInputState == Enum.UserInputState.End then
-					dragging = false
-					if not moved then
-						toggleMenuAnimated()
-					end
-				end
-			end)
+			draggingLogo = true
+			movedLogo = false
+			logoDragInput = input
+			logoDragStart = input.Position
+			logoStartPos = FloatLogoBtn.Position
 		end
 	end)
 
-	FloatLogoBtn.InputChanged:Connect(function(input)
-		if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType.Touch) then
-			local delta = input.Position - dragStart
-			if delta.Magnitude > 6 then
-				moved = true
+	FloatLogoBtn.InputEnded:Connect(function(input)
+		if input == logoDragInput then
+			local wasMoved = movedLogo
+			draggingLogo = false
+			logoDragInput = nil
+			if isKeyUnlocked and not wasMoved then
+				toggleMenuAnimated()
+			end
+		end
+	end)
+
+	UserInputService.InputChanged:Connect(function(input)
+		if draggingLogo and input == logoDragInput and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+			local delta = input.Position - logoDragStart
+			if delta.Magnitude > 5 then
+				movedLogo = true
 			end
 			FloatLogoBtn.Position = UDim2.new(
-				startPos.X.Scale,
-				startPos.X.Offset + delta.X,
-				startPos.Y.Scale,
-				startPos.Y.Offset + delta.Y
+				logoStartPos.X.Scale,
+				logoStartPos.X.Offset + delta.X,
+				logoStartPos.Y.Scale,
+				logoStartPos.Y.Offset + delta.Y
 			)
 		end
 	end)
@@ -349,7 +356,7 @@ HubSub.Font = Enum.Font.GothamBold
 HubSub.TextSize = 9
 HubSub.TextXAlignment = Enum.TextXAlignment.Left
 HubSub.ZIndex = 16
-HubSub.Parent = BrandFrame
+HubTitle.Parent = BrandFrame
 
 local NavHolder = Instance.new("Frame")
 NavHolder.Size = UDim2.fromOffset(195, 30)
@@ -695,7 +702,7 @@ local FooterLabel = Instance.new("TextLabel")
 FooterLabel.Size = UDim2.new(1, -24, 0, 12)
 FooterLabel.Position = UDim2.new(0, 12, 1, -13)
 FooterLabel.BackgroundTransparency = 1
-FooterLabel.Text = "ZENO HUB · Bấm logo Z viền LED bên ngoài để ẩn/hiện menu"
+FooterLabel.Text = "ZENO HUB · Kéo hoặc bấm logo Z viền LED bên ngoài để ẩn/hiện menu"
 FooterLabel.TextColor3 = Colors.TextMuted
 FooterLabel.Font = Enum.Font.Gotham
 FooterLabel.TextSize = 9
