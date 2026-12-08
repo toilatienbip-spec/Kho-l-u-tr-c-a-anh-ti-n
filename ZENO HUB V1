@@ -10,6 +10,7 @@ local VirtualInputManager = game:GetService("VirtualInputManager")
 local LocalPlayer = Players.LocalPlayer
 local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
 local Camera = workspace.CurrentCamera
+local Mouse = LocalPlayer:GetMouse()
 
 pcall(function()
 	if PlayerGui:FindFirstChild("ZenoHubUI") then
@@ -20,6 +21,7 @@ end)
 local ScreenGui = Instance.new("ScreenGui")
 ScreenGui.Name = "ZenoHubUI"
 ScreenGui.ResetOnSpawn = false
+ScreenGui.IgnoreGuiInset = true
 ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 ScreenGui.Parent = PlayerGui
 
@@ -55,6 +57,7 @@ local SwatchColors = {
 
 local State = {
 	AimBot = false,
+	AimSilent = false,
 	AimVisual = true,
 	Aim360 = false,
 	AimTargetMode = "Nearest",
@@ -89,9 +92,13 @@ local State = {
 }
 
 local UIRefreshCallbacks = {}
-local isKeyUnlocked = false
+local isHubReady = false
+local isLoadingPlaying = false
+local isMenuDestroyed = false
+local sessionStartClock = os.clock()
+local currentSilentTarget = nil
 
--- ==================== DÒNG CHỮ ZENO HUB MAKE BY ANH TIẾN DZDZ (PHÍA DƯỚI SỐ ESP COUNT 3D) ====================
+-- ==================== DÒNG CHỮ ZENO HUB MAKE BY ANH TIẾN DZDZ ====================
 local TopBannerLabel = Instance.new("TextLabel")
 TopBannerLabel.Name = "TopBannerLabel"
 TopBannerLabel.Size = UDim2.new(1, 0, 0, 22)
@@ -133,6 +140,63 @@ FloatLogoStroke.Thickness = 4.5
 FloatLogoStroke.Color = Color3.fromRGB(255, 0, 0)
 FloatLogoStroke.Parent = FloatLogoBtn
 
+-- ==================== NÚT TRÒN AIM BÊN NGOÀI (CHỮ AIM CÓ VIỀN ĐEN UISTROKE RIÊNG) ====================
+local FloatAimBtn = Instance.new("TextButton")
+FloatAimBtn.Name = "FloatAimBtn"
+FloatAimBtn.Size = UDim2.fromOffset(54, 54)
+FloatAimBtn.Position = UDim2.new(0, 16, 0.45, 0)
+FloatAimBtn.BackgroundColor3 = Colors.RedAlert
+FloatAimBtn.Text = ""
+FloatAimBtn.AutoButtonColor = false
+FloatAimBtn.Active = true
+FloatAimBtn.Visible = false
+FloatAimBtn.ZIndex = 51
+FloatAimBtn.Parent = ScreenGui
+
+local FloatAimCorner = Instance.new("UICorner")
+FloatAimCorner.CornerRadius = UDim.new(1, 0)
+FloatAimCorner.Parent = FloatAimBtn
+
+local FloatAimStroke = Instance.new("UIStroke")
+FloatAimStroke.Thickness = 2.6
+FloatAimStroke.Color = Color3.fromRGB(255, 255, 255)
+FloatAimStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+FloatAimStroke.Parent = FloatAimBtn
+
+local FloatAimText = Instance.new("TextLabel")
+FloatAimText.Name = "FloatAimText"
+FloatAimText.Size = UDim2.fromScale(1, 1)
+FloatAimText.Position = UDim2.fromScale(0.5, 0.5)
+FloatAimText.AnchorPoint = Vector2.new(0.5, 0.5)
+FloatAimText.BackgroundTransparency = 1
+FloatAimText.Text = "AIM"
+FloatAimText.TextColor3 = Color3.fromRGB(255, 255, 255)
+FloatAimText.Font = Enum.Font.GothamBlack
+FloatAimText.TextSize = 16
+FloatAimText.ZIndex = 52
+FloatAimText.Parent = FloatAimBtn
+
+local FloatAimTextStroke = Instance.new("UIStroke")
+FloatAimTextStroke.Thickness = 2.8
+FloatAimTextStroke.Color = Color3.fromRGB(0, 0, 0)
+FloatAimTextStroke.LineJoinMode = Enum.LineJoinMode.Round
+FloatAimTextStroke.Parent = FloatAimText
+
+local function refreshFloatAimVisual()
+	if State.AimBot then
+		FloatAimBtn.BackgroundColor3 = Colors.GreenDot
+		FloatAimText.TextColor3 = Color3.fromRGB(255, 255, 255)
+		FloatAimTextStroke.Color = Color3.fromRGB(0, 0, 0)
+	else
+		FloatAimBtn.BackgroundColor3 = Colors.RedAlert
+		FloatAimText.TextColor3 = Color3.fromRGB(255, 255, 255)
+		FloatAimTextStroke.Color = Color3.fromRGB(0, 0, 0)
+	end
+end
+
+refreshFloatAimVisual()
+table.insert(UIRefreshCallbacks, refreshFloatAimVisual)
+
 -- ==================== KHUNG CHÍNH ZENO HUB ====================
 local MainFrame = Instance.new("Frame")
 MainFrame.Name = "MainFrame"
@@ -152,11 +216,12 @@ MainScale.Parent = MainFrame
 
 local baseScale = 1
 local function updateScale()
+	if isMenuDestroyed then return end
 	local vp = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize or Vector2.new(1280, 720)
 	local scaleX = (vp.X * 0.90) / 580
 	local scaleY = (vp.Y * 0.84) / 330
 	baseScale = math.clamp(math.min(scaleX, scaleY), 0.60, 1.10)
-	if isKeyUnlocked and MainFrame.Visible then
+	if isHubReady and MainFrame.Visible then
 		MainScale.Scale = baseScale
 	end
 end
@@ -177,7 +242,7 @@ MainStroke.Parent = MainFrame
 local menuOpen = true
 local isAnimatingMenu = false
 local function toggleMenuAnimated()
-	if not isKeyUnlocked or isAnimatingMenu then return end
+	if not isHubReady or isAnimatingMenu or isMenuDestroyed then return end
 	isAnimatingMenu = true
 	menuOpen = not menuOpen
 
@@ -185,6 +250,7 @@ local function toggleMenuAnimated()
 		Size = UDim2.fromOffset(48, 48),
 	}):Play()
 	task.delay(0.12, function()
+		if isMenuDestroyed then return end
 		TweenService:Create(FloatLogoBtn, TweenInfo.new(0.14, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {
 			Size = UDim2.fromOffset(54, 54),
 		}):Play()
@@ -209,56 +275,66 @@ local function toggleMenuAnimated()
 	isAnimatingMenu = false
 end
 
-do
-	local draggingLogo = false
-	local movedLogo = false
-	local logoDragInput = nil
-	local logoDragStart = nil
-	local logoStartPos = nil
+local function makeDraggableButton(btn, onTap)
+	local dragging = false
+	local moved = false
+	local dragInput = nil
+	local dragStart = nil
+	local startPos = nil
 
-	FloatLogoBtn.InputBegan:Connect(function(input)
-		if not isKeyUnlocked then return end
+	btn.InputBegan:Connect(function(input)
+		if not isHubReady or isMenuDestroyed then return end
 		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-			draggingLogo = true
-			movedLogo = false
-			logoDragInput = input
-			logoDragStart = input.Position
-			logoStartPos = FloatLogoBtn.Position
+			dragging = true
+			moved = false
+			dragInput = input
+			dragStart = input.Position
+			startPos = btn.Position
 		end
 	end)
 
-	FloatLogoBtn.InputEnded:Connect(function(input)
-		if input == logoDragInput then
-			local wasMoved = movedLogo
-			draggingLogo = false
-			logoDragInput = nil
-			if isKeyUnlocked and not wasMoved then
-				toggleMenuAnimated()
+	btn.InputEnded:Connect(function(input)
+		if input == dragInput then
+			local wasMoved = moved
+			dragging = false
+			dragInput = nil
+			if isHubReady and not isMenuDestroyed and not wasMoved and onTap then
+				onTap()
 			end
 		end
 	end)
 
 	UserInputService.InputChanged:Connect(function(input)
-		if draggingLogo and input == logoDragInput and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
-			local delta = input.Position - logoDragStart
+		if dragging and input == dragInput and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+			local delta = input.Position - dragStart
 			if delta.Magnitude > 5 then
-				movedLogo = true
+				moved = true
 			end
-			FloatLogoBtn.Position = UDim2.new(
-				logoStartPos.X.Scale,
-				logoStartPos.X.Offset + delta.X,
-				logoStartPos.Y.Scale,
-				logoStartPos.Y.Offset + delta.Y
+			btn.Position = UDim2.new(
+				startPos.X.Scale,
+				startPos.X.Offset + delta.X,
+				startPos.Y.Scale,
+				startPos.Y.Offset + delta.Y
 			)
 		end
 	end)
 end
+
+makeDraggableButton(FloatLogoBtn, toggleMenuAnimated)
+
+makeDraggableButton(FloatAimBtn, function()
+	State.AimBot = not State.AimBot
+	for _, fn in ipairs(UIRefreshCallbacks) do
+		fn()
+	end
+end)
 
 do
 	local dragging = false
 	local dragInput, dragStart, startPos
 
 	MainFrame.InputBegan:Connect(function(input)
+		if isMenuDestroyed then return end
 		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
 			if input.Position.Y <= (MainFrame.AbsolutePosition.Y + 46 * MainScale.Scale) then
 				dragging = true
@@ -304,7 +380,7 @@ TopBar.Parent = MainFrame
 
 local BackHomeBtn = Instance.new("TextButton")
 BackHomeBtn.Name = "BackHomeBtn"
-BackHomeBtn.Size = UDim2.fromOffset(68, 26)
+BackHomeBtn.Size = UDim2.fromOffset(64, 26)
 BackHomeBtn.Position = UDim2.new(0, 10, 0.5, 0)
 BackHomeBtn.AnchorPoint = Vector2.new(0, 0.5)
 BackHomeBtn.BackgroundColor3 = Colors.BgCard
@@ -327,7 +403,7 @@ BackStroke.Thickness = 2.0
 BackStroke.Parent = BackHomeBtn
 
 local BrandFrame = Instance.new("Frame")
-BrandFrame.Size = UDim2.fromOffset(150, 34)
+BrandFrame.Size = UDim2.fromOffset(130, 34)
 BrandFrame.Position = UDim2.new(0, 12, 0.5, 0)
 BrandFrame.AnchorPoint = Vector2.new(0, 0.5)
 BrandFrame.BackgroundTransparency = 1
@@ -356,11 +432,11 @@ HubSub.Font = Enum.Font.GothamBold
 HubSub.TextSize = 9
 HubSub.TextXAlignment = Enum.TextXAlignment.Left
 HubSub.ZIndex = 16
-HubTitle.Parent = BrandFrame
+HubSub.Parent = BrandFrame
 
 local NavHolder = Instance.new("Frame")
-NavHolder.Size = UDim2.fromOffset(195, 30)
-NavHolder.Position = UDim2.new(0.54, 0, 0.5, 0)
+NavHolder.Size = UDim2.fromOffset(252, 30)
+NavHolder.Position = UDim2.new(0.53, 0, 0.5, 0)
 NavHolder.AnchorPoint = Vector2.new(0.5, 0.5)
 NavHolder.BackgroundTransparency = 1
 NavHolder.ZIndex = 16
@@ -370,11 +446,11 @@ local NavLayout = Instance.new("UIListLayout")
 NavLayout.FillDirection = Enum.FillDirection.Horizontal
 NavLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
 NavLayout.VerticalAlignment = Enum.VerticalAlignment.Center
-NavLayout.Padding = UDim.new(0, 6)
+NavLayout.Padding = UDim.new(0, 5)
 NavLayout.Parent = NavHolder
 
 local StatsFrame = Instance.new("Frame")
-StatsFrame.Size = UDim2.fromOffset(106, 26)
+StatsFrame.Size = UDim2.fromOffset(102, 26)
 StatsFrame.Position = UDim2.new(1, -10, 0.5, 0)
 StatsFrame.AnchorPoint = Vector2.new(1, 0.5)
 StatsFrame.BackgroundColor3 = Color3.fromRGB(22, 26, 24)
@@ -508,6 +584,14 @@ AboutPage.Visible = false
 AboutPage.ZIndex = 13
 AboutPage.Parent = ContentContainer
 
+local ProfilePage = Instance.new("Frame")
+ProfilePage.Name = "ProfilePage"
+ProfilePage.Size = UDim2.fromScale(1, 1)
+ProfilePage.BackgroundTransparency = 1
+ProfilePage.Visible = false
+ProfilePage.ZIndex = 13
+ProfilePage.Parent = ContentContainer
+
 local function createSubPage(name)
 	local page = Instance.new("ScrollingFrame")
 	page.Name = name
@@ -597,7 +681,7 @@ CardsLayout.Padding = UDim.new(0, 8)
 CardsLayout.Parent = CardsRow
 
 local MainCategories = {
-	{ Title = "AIM", Desc = "Aim Bot, Visual & FOV", Icon = "◎", Page = AimPage },
+	{ Title = "AIM", Desc = "Aim Bot, Silent & FOV", Icon = "◎", Page = AimPage },
 	{ Title = "ESP", Desc = "Line, Cross, Box & Count", Icon = "❖", Page = ESPPage },
 	{ Title = "CẤU HÌNH", Desc = "NoClip, Speed & Config", Icon = "⚙", Page = ConfigPage },
 	{ Title = "PVP", Desc = "Tele & Auto Skill", Icon = "⚔", Page = PvPPage },
@@ -606,14 +690,15 @@ local MainCategories = {
 local function showPage(targetPage)
 	HomePage.Visible = (targetPage == HomePage)
 	AboutPage.Visible = (targetPage == AboutPage)
+	ProfilePage.Visible = (targetPage == ProfilePage)
 	AimPage.Visible = (targetPage == AimPage)
 	ESPPage.Visible = (targetPage == ESPPage)
 	ConfigPage.Visible = (targetPage == ConfigPage)
 	PvPPage.Visible = (targetPage == PvPPage)
 
-	local isSubOrAbout = (targetPage ~= HomePage)
-	BackHomeBtn.Visible = isSubOrAbout
-	BrandFrame.Visible = not isSubOrAbout
+	local isSubOrTab = (targetPage ~= HomePage)
+	BackHomeBtn.Visible = isSubOrTab
+	BrandFrame.Visible = not isSubOrTab
 
 	if targetPage:IsA("ScrollingFrame") then
 		targetPage.CanvasPosition = Vector2.new(0, 0)
@@ -702,7 +787,7 @@ local FooterLabel = Instance.new("TextLabel")
 FooterLabel.Size = UDim2.new(1, -24, 0, 12)
 FooterLabel.Position = UDim2.new(0, 12, 1, -13)
 FooterLabel.BackgroundTransparency = 1
-FooterLabel.Text = "ZENO HUB · Kéo hoặc bấm logo Z viền LED bên ngoài để ẩn/hiện menu"
+FooterLabel.Text = "ZENO HUB · Kéo logo Z hoặc nút AIM bên ngoài"
 FooterLabel.TextColor3 = Colors.TextMuted
 FooterLabel.Font = Enum.Font.Gotham
 FooterLabel.TextSize = 9
@@ -727,7 +812,7 @@ local AboutDesc = Instance.new("TextLabel")
 AboutDesc.Size = UDim2.new(1, -32, 0, 90)
 AboutDesc.Position = UDim2.fromOffset(16, 44)
 AboutDesc.BackgroundTransparency = 1
-AboutDesc.Text = "ZENO HUB MAKE BY ANH TIẾN DZDZ · Hỗ trợ Aim, ESP (Line, Cross, Box, Name, Heal, Distances, Count), Cấu hình + Save/Load Config và PvP."
+AboutDesc.Text = "ZENO HUB MAKE BY ANH TIẾN DZDZ · Hỗ trợ Aim Bot, Aim Silent, ESP (Line, Cross, Box, Name, Heal, Distances, Count), Cấu hình + Save/Load Config và PvP."
 AboutDesc.TextColor3 = Colors.TextGray
 AboutDesc.Font = Enum.Font.Gotham
 AboutDesc.TextSize = 12
@@ -737,10 +822,241 @@ AboutDesc.TextYAlignment = Enum.TextYAlignment.Top
 AboutDesc.ZIndex = 14
 AboutDesc.Parent = AboutPage
 
+-- ==================== PROFILE TAB ====================
+local ProfileHeaderCard = Instance.new("Frame")
+ProfileHeaderCard.Size = UDim2.new(1, -28, 0, 86)
+ProfileHeaderCard.Position = UDim2.fromOffset(14, 12)
+ProfileHeaderCard.BackgroundColor3 = Colors.BgCard
+ProfileHeaderCard.ZIndex = 14
+ProfileHeaderCard.Parent = ProfilePage
+
+local PHCorner = Instance.new("UICorner")
+PHCorner.CornerRadius = UDim.new(0, 9)
+PHCorner.Parent = ProfileHeaderCard
+
+local PHStroke = Instance.new("UIStroke")
+PHStroke.Color = Colors.AccentOrange
+PHStroke.Thickness = 1.8
+PHStroke.Parent = ProfileHeaderCard
+
+local AvatarImg = Instance.new("ImageLabel")
+AvatarImg.Size = UDim2.fromOffset(64, 64)
+AvatarImg.Position = UDim2.new(0, 12, 0.5, 0)
+AvatarImg.AnchorPoint = Vector2.new(0, 0.5)
+AvatarImg.BackgroundColor3 = Color3.fromRGB(36, 26, 38)
+AvatarImg.ZIndex = 15
+AvatarImg.Parent = ProfileHeaderCard
+
+local AvCorner = Instance.new("UICorner")
+AvCorner.CornerRadius = UDim.new(1, 0)
+AvCorner.Parent = AvatarImg
+
+local AvStroke = Instance.new("UIStroke")
+AvStroke.Color = Colors.GreenDot
+AvStroke.Thickness = 2.0
+AvStroke.Parent = AvatarImg
+
+task.spawn(function()
+	local ok, content = pcall(function()
+		return Players:GetUserThumbnailAsync(LocalPlayer.UserId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size150x150)
+	end)
+	if ok and content and not isMenuDestroyed then
+		AvatarImg.Image = content
+	end
+end)
+
+local PlayerDisplayLbl = Instance.new("TextLabel")
+PlayerDisplayLbl.Size = UDim2.new(1, -96, 0, 20)
+PlayerDisplayLbl.Position = UDim2.fromOffset(88, 12)
+PlayerDisplayLbl.BackgroundTransparency = 1
+PlayerDisplayLbl.Text = LocalPlayer.DisplayName .. " (@" .. LocalPlayer.Name .. ")"
+PlayerDisplayLbl.TextColor3 = Colors.TextWhite
+PlayerDisplayLbl.Font = Enum.Font.GothamBlack
+PlayerDisplayLbl.TextSize = 13
+PlayerDisplayLbl.TextXAlignment = Enum.TextXAlignment.Left
+PlayerDisplayLbl.TextTruncate = Enum.TextTruncate.AtEnd
+PlayerDisplayLbl.ZIndex = 15
+PlayerDisplayLbl.Parent = ProfileHeaderCard
+
+local PlayerMetaLbl = Instance.new("TextLabel")
+PlayerMetaLbl.Size = UDim2.new(1, -96, 0, 16)
+PlayerMetaLbl.Position = UDim2.fromOffset(88, 34)
+PlayerMetaLbl.BackgroundTransparency = 1
+PlayerMetaLbl.Text = string.format("User ID: %d · Tuổi Acc: %d ngày", LocalPlayer.UserId, LocalPlayer.AccountAge)
+PlayerMetaLbl.TextColor3 = Colors.TextGray
+PlayerMetaLbl.Font = Enum.Font.GothamBold
+PlayerMetaLbl.TextSize = 10
+PlayerMetaLbl.TextXAlignment = Enum.TextXAlignment.Left
+PlayerMetaLbl.ZIndex = 15
+PlayerMetaLbl.Parent = ProfileHeaderCard
+
+local KeyBadgeLbl = Instance.new("TextLabel")
+KeyBadgeLbl.Size = UDim2.fromOffset(180, 20)
+KeyBadgeLbl.Position = UDim2.fromOffset(88, 54)
+KeyBadgeLbl.BackgroundColor3 = Color3.fromRGB(24, 48, 32)
+KeyBadgeLbl.Text = "  KEY: ZENOHUB · VĨNH VIỄN"
+KeyBadgeLbl.TextColor3 = Colors.GreenDot
+KeyBadgeLbl.Font = Enum.Font.GothamBlack
+KeyBadgeLbl.TextSize = 9
+KeyBadgeLbl.TextXAlignment = Enum.TextXAlignment.Left
+KeyBadgeLbl.ZIndex = 15
+KeyBadgeLbl.Parent = ProfileHeaderCard
+
+local BadgeCor = Instance.new("UICorner")
+BadgeCor.CornerRadius = UDim.new(0, 5)
+BadgeCor.Parent = KeyBadgeLbl
+
+local ProfileGrid = Instance.new("Frame")
+ProfileGrid.Size = UDim2.new(1, -28, 0, 118)
+ProfileGrid.Position = UDim2.fromOffset(14, 108)
+ProfileGrid.BackgroundTransparency = 1
+ProfileGrid.ZIndex = 14
+ProfileGrid.Parent = ProfilePage
+
+local function createProfileStatBox(titleText, defaultVal, posXScale, posYOffset, widthScale, heightOffset, accentCol)
+	local box = Instance.new("Frame")
+	box.Size = UDim2.new(widthScale, -4, 0, heightOffset)
+	box.Position = UDim2.new(posXScale, posXScale > 0 and 4 or 0, 0, posYOffset)
+	box.BackgroundColor3 = Colors.BgCard
+	box.ZIndex = 14
+	box.Parent = ProfileGrid
+
+	local bCor = Instance.new("UICorner")
+	bCor.CornerRadius = UDim.new(0, 8)
+	bCor.Parent = box
+
+	local bStr = Instance.new("UIStroke")
+	bStr.Color = Colors.BorderDim
+	bStr.Thickness = 1.6
+	bStr.Parent = box
+
+	local tLbl = Instance.new("TextLabel")
+	tLbl.Size = UDim2.new(1, -16, 0, 16)
+	tLbl.Position = UDim2.fromOffset(10, 6)
+	tLbl.BackgroundTransparency = 1
+	tLbl.Text = titleText
+	tLbl.TextColor3 = Colors.TextGray
+	tLbl.Font = Enum.Font.GothamBold
+	tLbl.TextSize = 9
+	tLbl.TextXAlignment = Enum.TextXAlignment.Left
+	tLbl.ZIndex = 15
+	tLbl.Parent = box
+
+	local vLbl = Instance.new("TextLabel")
+	vLbl.Size = UDim2.new(1, -16, 0, 24)
+	vLbl.Position = UDim2.fromOffset(10, 23)
+	vLbl.BackgroundTransparency = 1
+	vLbl.Text = defaultVal
+	vLbl.TextColor3 = accentCol or Colors.TextWhite
+	vLbl.Font = Enum.Font.GothamBlack
+	vLbl.TextSize = 13
+	vLbl.TextXAlignment = Enum.TextXAlignment.Left
+	vLbl.ZIndex = 15
+	vLbl.Parent = box
+
+	return vLbl
+end
+
+local KeyRemainingLbl = createProfileStatBox("HẠN SỬ DỤNG KEY", "Vĩnh viễn", 0, 0, 0.5, 54, Colors.GreenDot)
+local SessionTimeLbl = createProfileStatBox("THỜI GIAN ĐÃ TREO / CHƠI", "00m 00s", 0.5, 0, 0.5, 54, Colors.AccentOrange)
+local ServerInfoLbl = createProfileStatBox("SERVER & THIẾT BỊ", string.format("Người chơi: %d/%d · %s", #Players:GetPlayers(), Players.MaxPlayers, UserInputService.TouchEnabled and "Mobile" or "PC"), 0, 62, 1, 52, Colors.TextWhite)
+
+local CopyIdBtn = Instance.new("TextButton")
+CopyIdBtn.Size = UDim2.new(0.47, -10, 0, 28)
+CopyIdBtn.Position = UDim2.new(0, 14, 1, -36)
+CopyIdBtn.BackgroundColor3 = Colors.BgCard
+CopyIdBtn.Text = "📋 Copy User ID"
+CopyIdBtn.TextColor3 = Colors.TextWhite
+CopyIdBtn.Font = Enum.Font.GothamBold
+CopyIdBtn.TextSize = 10
+CopyIdBtn.AutoButtonColor = false
+CopyIdBtn.ZIndex = 15
+CopyIdBtn.Parent = ProfilePage
+
+local CopyCor = Instance.new("UICorner")
+CopyCor.CornerRadius = UDim.new(0, 6)
+CopyCor.Parent = CopyIdBtn
+
+local CopyStr = Instance.new("UIStroke")
+CopyStr.Color = Colors.AccentOrange
+CopyStr.Thickness = 1.6
+CopyStr.Parent = CopyIdBtn
+
+CopyIdBtn.MouseButton1Click:Connect(function()
+	pcall(function()
+		if setclipboard then
+			setclipboard(tostring(LocalPlayer.UserId))
+		end
+	end)
+	CopyIdBtn.Text = "✓ Đã copy ID: " .. tostring(LocalPlayer.UserId)
+	CopyIdBtn.TextColor3 = Colors.GreenDot
+	task.delay(1.2, function()
+		if not isMenuDestroyed and CopyIdBtn and CopyIdBtn.Parent then
+			CopyIdBtn.Text = "📋 Copy User ID"
+			CopyIdBtn.TextColor3 = Colors.TextWhite
+		end
+	end)
+end)
+
+local function cleanupDrawingObjects()
+	pcall(function()
+		if FOVCircle then FOVCircle:Remove() FOVCircle = nil end
+		if SingleCrossBeam then SingleCrossBeam:Remove() SingleCrossBeam = nil end
+		if ESPCountShadow3D then ESPCountShadow3D:Remove() ESPCountShadow3D = nil end
+		if ESPCountText then ESPCountText:Remove() ESPCountText = nil end
+	end)
+	for plr, entry in pairs(ESPCache) do
+		if entry then
+			for _, obj in pairs(entry) do
+				pcall(function() obj:Remove() end)
+			end
+		end
+		ESPCache[plr] = nil
+	end
+end
+
+local DeleteMenuBtn = Instance.new("TextButton")
+DeleteMenuBtn.Size = UDim2.new(0.47, -10, 0, 28)
+DeleteMenuBtn.Position = UDim2.new(0.51, 4, 1, -36)
+DeleteMenuBtn.BackgroundColor3 = Colors.RedAlert
+DeleteMenuBtn.Text = "🗑 Xoá Menu"
+DeleteMenuBtn.TextColor3 = Colors.TextWhite
+DeleteMenuBtn.Font = Enum.Font.GothamBlack
+DeleteMenuBtn.TextSize = 10
+DeleteMenuBtn.AutoButtonColor = false
+DeleteMenuBtn.ZIndex = 15
+DeleteMenuBtn.Parent = ProfilePage
+
+local DelCor = Instance.new("UICorner")
+DelCor.CornerRadius = UDim.new(0, 6)
+DelCor.Parent = DeleteMenuBtn
+
+local DelStr = Instance.new("UIStroke")
+DelStr.Color = Color3.fromRGB(255, 120, 120)
+DelStr.Thickness = 1.6
+DelStr.Parent = DeleteMenuBtn
+
+DeleteMenuBtn.MouseButton1Click:Connect(function()
+	if isMenuDestroyed then return end
+	isMenuDestroyed = true
+	isHubReady = false
+	State.AimBot = false
+	State.AimSilent = false
+	State.NoClip = false
+	State.SpeedBoost = false
+	State.AutoTeleSelected = false
+	State.AutoTeleNearest = false
+	State.AutoSkill = false
+	cleanupDrawingObjects()
+	if ScreenGui and ScreenGui.Parent then
+		ScreenGui:Destroy()
+	end
+end)
+
 -- ==================== TOP NAV TABS ====================
 local function createNavTab(text, targetPage, isDefault)
 	local Tab = Instance.new("TextButton")
-	Tab.Size = UDim2.fromOffset(82, 26)
+	Tab.Size = UDim2.fromOffset(78, 26)
 	Tab.BackgroundColor3 = isDefault and Colors.AccentRed or Colors.BgCard
 	Tab.Text = text
 	Tab.TextColor3 = Colors.TextWhite
@@ -764,6 +1080,7 @@ end
 
 local HomeTab, HomeStroke = createNavTab("Trang Chủ", HomePage, true)
 local AboutTab, AboutStroke = createNavTab("Giới Thiệu", AboutPage, false)
+local ProfileTab, ProfileStroke = createNavTab("Profile", ProfilePage, false)
 
 local function syncTopNav(page)
 	HomeTab.BackgroundColor3 = (page == HomePage) and Colors.AccentRed or Colors.BgCard
@@ -771,6 +1088,9 @@ local function syncTopNav(page)
 
 	AboutTab.BackgroundColor3 = (page == AboutPage) and Colors.AccentRed or Colors.BgCard
 	AboutStroke.Color = (page == AboutPage) and Colors.AccentOrange or Colors.BorderDim
+
+	ProfileTab.BackgroundColor3 = (page == ProfilePage) and Colors.AccentRed or Colors.BgCard
+	ProfileStroke.Color = (page == ProfilePage) and Colors.AccentOrange or Colors.BorderDim
 end
 
 HomeTab.MouseButton1Click:Connect(function()
@@ -781,6 +1101,11 @@ end)
 AboutTab.MouseButton1Click:Connect(function()
 	showPage(AboutPage)
 	syncTopNav(AboutPage)
+end)
+
+ProfileTab.MouseButton1Click:Connect(function()
+	showPage(ProfilePage)
+	syncTopNav(ProfilePage)
 end)
 
 BackHomeBtn.MouseButton1Click:Connect(function()
@@ -859,7 +1184,9 @@ local function createToggleRow(parent, labelText, getVal, setValAndApply, order)
 
 	btn.MouseButton1Click:Connect(function()
 		setValAndApply(not getVal())
-		refreshVisual()
+		for _, fn in ipairs(UIRefreshCallbacks) do
+			fn()
+		end
 	end)
 
 	return row, refreshVisual
@@ -1187,13 +1514,14 @@ local function applyEnvironmentSettings()
 	end)
 end
 
--- ==================== MỤC 1: AIM ====================
-createSectionTitle(AimPage, "AIM BOT & MỤC TIÊU", 1)
-createToggleRow(AimPage, "Aim Bot (Ghim mục tiêu)", function() return State.AimBot end, function(v) State.AimBot = v end, 2)
+-- ==================== MỤC 1: AIM (AIM BOT + AIM SILENT + FOV) ====================
+createSectionTitle(AimPage, "AIM BOT, SILENT & MỤC TIÊU", 1)
+createToggleRow(AimPage, "Aim Bot (Ghim camera mục tiêu)", function() return State.AimBot end, function(v) State.AimBot = v end, 2)
+createToggleRow(AimPage, "Aim Silent (Ẩn hướng ngắm vào mục tiêu)", function() return State.AimSilent end, function(v) State.AimSilent = v end, 3)
 
 local AimTuneBox = Instance.new("Frame")
 AimTuneBox.Size = UDim2.new(1, 0, 0, 86)
-AimTuneBox.LayoutOrder = 3
+AimTuneBox.LayoutOrder = 4
 AimTuneBox.BackgroundColor3 = Colors.BgCard
 AimTuneBox.ZIndex = 15
 AimTuneBox.Parent = AimPage
@@ -1276,13 +1604,13 @@ end)
 createToggleRow(AimPage, "Aim Visual (Không ghim khi có vật cản)", function() return State.AimVisual end, function(v)
 	State.AimVisual = v
 	refreshAimTuneVisual()
-end, 4)
+end, 5)
 
-createSectionTitle(AimPage, "FOV & MÀU SẮC", 5)
-createToggleRow(AimPage, "Hiển thị vòng FOV", function() return State.ShowFOV end, function(v) State.ShowFOV = v end, 6)
-createSliderRow(AimPage, "Kích thước vòng FOV", 30, 360, function() return State.FOVRadius end, "px", function(v) State.FOVRadius = v end, 7)
-createSliderRow(AimPage, "Độ dày viền FOV", 1.0, 7.0, function() return State.FOVThickness end, "px", function(v) State.FOVThickness = v end, 8)
-createToggleRow(AimPage, "FOV 7 Màu LED", function() return State.FOVRainbow end, function(v) State.FOVRainbow = v end, 9)
+createSectionTitle(AimPage, "FOV & MÀU SẮC", 6)
+createToggleRow(AimPage, "Hiển thị vòng FOV", function() return State.ShowFOV end, function(v) State.ShowFOV = v end, 7)
+createSliderRow(AimPage, "Kích thước vòng FOV", 30, 360, function() return State.FOVRadius end, "px", function(v) State.FOVRadius = v end, 8)
+createSliderRow(AimPage, "Độ dày viền FOV", 1.0, 7.0, function() return State.FOVThickness end, "px", function(v) State.FOVThickness = v end, 9)
+createToggleRow(AimPage, "FOV 7 Màu LED", function() return State.FOVRainbow end, function(v) State.FOVRainbow = v end, 10)
 
 -- ==================== MỤC 2: ESP ====================
 createSectionTitle(ESPPage, "ESP", 1)
@@ -1403,6 +1731,7 @@ local function exportConfigData()
 	end
 	return {
 		AimBot = State.AimBot,
+		AimSilent = State.AimSilent,
 		AimVisual = State.AimVisual,
 		Aim360 = State.Aim360,
 		AimTargetMode = State.AimTargetMode,
@@ -1426,6 +1755,7 @@ end
 local function applyConfigData(data)
 	if type(data) ~= "table" then return end
 	if data.AimBot ~= nil then State.AimBot = data.AimBot end
+	if data.AimSilent ~= nil then State.AimSilent = data.AimSilent end
 	if data.AimVisual ~= nil then State.AimVisual = data.AimVisual end
 	if data.Aim360 ~= nil then State.Aim360 = data.Aim360 end
 	if data.AimTargetMode ~= nil then State.AimTargetMode = data.AimTargetMode end
@@ -1578,6 +1908,7 @@ PLPad.PaddingRight = UDim.new(0, 5)
 PLPad.Parent = PlayerListFrame
 
 local function refreshServerPlayers()
+	if isMenuDestroyed then return end
 	if State.SelectedPlayerName ~= "" and not Players:FindFirstChild(State.SelectedPlayerName) then
 		State.SelectedPlayerName = ""
 		SelectedLbl.Text = "Mục tiêu: Chưa chọn"
@@ -1622,7 +1953,7 @@ RefreshPlayerBtn.MouseButton1Click:Connect(function()
 	RefreshPlayerBtn.BackgroundColor3 = Colors.GreenDot
 	RefreshPlayerBtn.Text = "✓ Đã cập nhật"
 	task.delay(0.6, function()
-		if RefreshPlayerBtn and RefreshPlayerBtn.Parent then
+		if not isMenuDestroyed and RefreshPlayerBtn and RefreshPlayerBtn.Parent then
 			RefreshPlayerBtn.BackgroundColor3 = Colors.AccentOrange
 			RefreshPlayerBtn.Text = "↻ Refresh Player"
 		end
@@ -1641,10 +1972,187 @@ createToggleRow(PvPPage, "Auto Skill Blox Fruit (Z, X, C, V)", function() return
 	State.AutoSkill = v
 end, 6)
 
--- ==================== BẢNG NHẬP KEY NHỎ KHI EXECUTE ====================
+-- ==================== MÀN HÌNH LOADING FULL MÀN HÌNH ====================
+local LoadingScreen = Instance.new("Frame")
+LoadingScreen.Name = "LoadingScreen"
+LoadingScreen.Size = UDim2.fromScale(1, 1)
+LoadingScreen.Position = UDim2.fromScale(0, 0)
+LoadingScreen.BackgroundColor3 = Color3.fromRGB(22, 11, 38)
+LoadingScreen.BorderSizePixel = 0
+LoadingScreen.Active = true
+LoadingScreen.Visible = false
+LoadingScreen.ZIndex = 120
+LoadingScreen.Parent = ScreenGui
+
+local LoadingGrad = Instance.new("UIGradient")
+LoadingGrad.Color = ColorSequence.new({
+	ColorSequenceKeypoint.new(0, Color3.fromRGB(36, 15, 62)),
+	ColorSequenceKeypoint.new(0.55, Color3.fromRGB(20, 9, 36)),
+	ColorSequenceKeypoint.new(1, Color3.fromRGB(11, 6, 22)),
+})
+LoadingGrad.Rotation = 90
+LoadingGrad.Parent = LoadingScreen
+
+local RingOuter = Instance.new("Frame")
+RingOuter.Size = UDim2.fromOffset(220, 220)
+RingOuter.Position = UDim2.fromScale(0.5, 0.44)
+RingOuter.AnchorPoint = Vector2.new(0.5, 0.5)
+RingOuter.BackgroundTransparency = 1
+RingOuter.ZIndex = 121
+RingOuter.Parent = LoadingScreen
+
+local RingCorner = Instance.new("UICorner")
+RingCorner.CornerRadius = UDim.new(1, 0)
+RingCorner.Parent = RingOuter
+
+local RingStroke = Instance.new("UIStroke")
+RingStroke.Color = Color3.fromRGB(145, 78, 255)
+RingStroke.Thickness = 2
+RingStroke.Transparency = 0.45
+RingStroke.Parent = RingOuter
+
+local CrownIcon = Instance.new("TextLabel")
+CrownIcon.Size = UDim2.fromOffset(64, 34)
+CrownIcon.Position = UDim2.new(0.5, 0, 0.5, -52)
+CrownIcon.AnchorPoint = Vector2.new(0.5, 0.5)
+CrownIcon.BackgroundTransparency = 1
+CrownIcon.Text = "♛"
+CrownIcon.TextColor3 = Color3.fromRGB(186, 130, 255)
+CrownIcon.Font = Enum.Font.GothamBlack
+CrownIcon.TextSize = 30
+CrownIcon.ZIndex = 122
+CrownIcon.Parent = LoadingScreen
+
+local LoadTitle = Instance.new("TextLabel")
+LoadTitle.Size = UDim2.new(1, -40, 0, 34)
+LoadTitle.Position = UDim2.new(0.5, 0, 0.5, -18)
+LoadTitle.AnchorPoint = Vector2.new(0.5, 0.5)
+LoadTitle.BackgroundTransparency = 1
+LoadTitle.Text = "ZENO HUB"
+LoadTitle.TextColor3 = Color3.fromRGB(252, 250, 255)
+LoadTitle.Font = Enum.Font.GothamBlack
+LoadTitle.TextSize = 28
+LoadTitle.ZIndex = 122
+LoadTitle.Parent = LoadingScreen
+
+local LoadSub = Instance.new("TextLabel")
+LoadSub.Size = UDim2.new(1, -40, 0, 16)
+LoadSub.Position = UDim2.new(0.5, 0, 0.5, 10)
+LoadSub.AnchorPoint = Vector2.new(0.5, 0.5)
+LoadSub.BackgroundTransparency = 1
+LoadSub.Text = "ZENO HUB · Mobile"
+LoadSub.TextColor3 = Color3.fromRGB(178, 152, 225)
+LoadSub.Font = Enum.Font.GothamBold
+LoadSub.TextSize = 11
+LoadSub.ZIndex = 122
+LoadSub.Parent = LoadingScreen
+
+local ProgressBox = Instance.new("Frame")
+ProgressBox.Size = UDim2.fromOffset(320, 38)
+ProgressBox.Position = UDim2.new(0.5, 0, 0.5, 52)
+ProgressBox.AnchorPoint = Vector2.new(0.5, 0.5)
+ProgressBox.BackgroundColor3 = Color3.fromRGB(17, 10, 31)
+ProgressBox.BorderSizePixel = 0
+ProgressBox.ZIndex = 122
+ProgressBox.Parent = LoadingScreen
+
+local PBoxCorner = Instance.new("UICorner")
+PBoxCorner.CornerRadius = UDim.new(0, 7)
+PBoxCorner.Parent = ProgressBox
+
+local PBoxStroke = Instance.new("UIStroke")
+PBoxStroke.Color = Color3.fromRGB(115, 68, 205)
+PBoxStroke.Thickness = 1.6
+PBoxStroke.Parent = ProgressBox
+
+local LoadStatusLbl = Instance.new("TextLabel")
+LoadStatusLbl.Size = UDim2.new(0.72, -10, 0, 16)
+LoadStatusLbl.Position = UDim2.fromOffset(10, 5)
+LoadStatusLbl.BackgroundTransparency = 1
+LoadStatusLbl.Text = "Đang tải Zeno Hub..."
+LoadStatusLbl.TextColor3 = Color3.fromRGB(228, 218, 245)
+LoadStatusLbl.Font = Enum.Font.GothamBold
+LoadStatusLbl.TextSize = 10
+LoadStatusLbl.TextXAlignment = Enum.TextXAlignment.Left
+LoadStatusLbl.ZIndex = 123
+LoadStatusLbl.Parent = ProgressBox
+
+local LoadPercentLbl = Instance.new("TextLabel")
+LoadPercentLbl.Size = UDim2.new(0.28, -10, 0, 16)
+LoadPercentLbl.Position = UDim2.new(0.72, 0, 0, 5)
+LoadPercentLbl.BackgroundTransparency = 1
+LoadPercentLbl.Text = "1%"
+LoadPercentLbl.TextColor3 = Color3.fromRGB(190, 145, 255)
+LoadPercentLbl.Font = Enum.Font.GothamBold
+LoadPercentLbl.TextSize = 10
+LoadPercentLbl.TextXAlignment = Enum.TextXAlignment.Right
+LoadPercentLbl.ZIndex = 123
+LoadPercentLbl.Parent = ProgressBox
+
+local BarTrack = Instance.new("Frame")
+BarTrack.Size = UDim2.new(1, -20, 0, 6)
+BarTrack.Position = UDim2.fromOffset(10, 25)
+BarTrack.BackgroundColor3 = Color3.fromRGB(36, 22, 62)
+BarTrack.BorderSizePixel = 0
+BarTrack.ZIndex = 123
+BarTrack.Parent = ProgressBox
+
+local BarTrackCorner = Instance.new("UICorner")
+BarTrackCorner.CornerRadius = UDim.new(1, 0)
+BarTrackCorner.Parent = BarTrack
+
+local BarFill = Instance.new("Frame")
+BarFill.Size = UDim2.new(0.01, 0, 1, 0)
+BarFill.BackgroundColor3 = Color3.fromRGB(158, 86, 255)
+BarFill.BorderSizePixel = 0
+BarFill.ZIndex = 124
+BarFill.Parent = BarTrack
+
+local BarFillCorner = Instance.new("UICorner")
+BarFillCorner.CornerRadius = UDim.new(1, 0)
+BarFillCorner.Parent = BarFill
+
+local function finishLoadingAndOpenHub()
+	if isHubReady or isMenuDestroyed then return end
+	isHubReady = true
+	LoadingScreen.Visible = false
+	LoadingScreen:Destroy()
+
+	TopBannerLabel.Visible = true
+	FloatLogoBtn.Visible = true
+	FloatAimBtn.Visible = true
+	MainFrame.Visible = true
+	MainScale.Scale = baseScale
+end
+
+local function startLoadingAnimation()
+	if isLoadingPlaying or isHubReady or isMenuDestroyed then return end
+	isLoadingPlaying = true
+	LoadingScreen.Visible = true
+
+	task.spawn(function()
+		for pct = 1, 100 do
+			if isHubReady or isMenuDestroyed then return end
+			LoadPercentLbl.Text = tostring(pct) .. "%"
+			BarFill.Size = UDim2.new(pct / 100, 0, 1, 0)
+			if pct < 35 then
+				LoadStatusLbl.Text = "Đang tải Zeno Hub..."
+			elseif pct < 75 then
+				LoadStatusLbl.Text = "Đang khởi tạo Aim & ESP..."
+			else
+				LoadStatusLbl.Text = "Hoàn tất giao diện..."
+			end
+			task.wait(0.055)
+		end
+		task.wait(0.25)
+		finishLoadingAndOpenHub()
+	end)
+end
+
+-- ==================== BẢNG NHẬP KEY NHỎ KHI EXECUTE (KEY: ZENOHUB) ====================
 local KeyFrame = Instance.new("Frame")
 KeyFrame.Name = "KeyFrame"
-KeyFrame.Size = UDim2.fromOffset(250, 128)
+KeyFrame.Size = UDim2.fromOffset(254, 140)
 KeyFrame.Position = UDim2.fromScale(0.5, 0.5)
 KeyFrame.AnchorPoint = Vector2.new(0.5, 0.5)
 KeyFrame.BackgroundColor3 = Colors.BgMain
@@ -1664,7 +2172,7 @@ KeyStroke.Parent = KeyFrame
 
 local KeyTitle = Instance.new("TextLabel")
 KeyTitle.Size = UDim2.new(1, -20, 0, 20)
-KeyTitle.Position = UDim2.fromOffset(10, 10)
+KeyTitle.Position = UDim2.fromOffset(10, 8)
 KeyTitle.BackgroundTransparency = 1
 KeyTitle.Text = "ZENO HUB · NHẬP KEY"
 KeyTitle.TextColor3 = Colors.TextWhite
@@ -1676,10 +2184,10 @@ KeyTitle.Parent = KeyFrame
 local KeyInput = Instance.new("TextBox")
 KeyInput.Name = "KeyInput"
 KeyInput.Size = UDim2.new(1, -24, 0, 32)
-KeyInput.Position = UDim2.fromOffset(12, 36)
+KeyInput.Position = UDim2.fromOffset(12, 32)
 KeyInput.BackgroundColor3 = Colors.BgCard
 KeyInput.Text = ""
-KeyInput.PlaceholderText = "Nhập key bất kỳ..."
+KeyInput.PlaceholderText = "nhập key ở đây"
 KeyInput.PlaceholderColor3 = Colors.TextMuted
 KeyInput.TextColor3 = Colors.TextWhite
 KeyInput.Font = Enum.Font.GothamBold
@@ -1697,10 +2205,21 @@ KeyInputStroke.Color = Colors.BorderDim
 KeyInputStroke.Thickness = 1.6
 KeyInputStroke.Parent = KeyInput
 
+local KeyHintLbl = Instance.new("TextLabel")
+KeyHintLbl.Size = UDim2.new(1, -24, 0, 14)
+KeyHintLbl.Position = UDim2.fromOffset(12, 66)
+KeyHintLbl.BackgroundTransparency = 1
+KeyHintLbl.Text = "nhập key ở đây"
+KeyHintLbl.TextColor3 = Colors.TextGray
+KeyHintLbl.Font = Enum.Font.GothamBold
+KeyHintLbl.TextSize = 9
+KeyHintLbl.ZIndex = 101
+KeyHintLbl.Parent = KeyFrame
+
 local ConfirmKeyBtn = Instance.new("TextButton")
 ConfirmKeyBtn.Name = "ConfirmKeyBtn"
-ConfirmKeyBtn.Size = UDim2.new(1, -24, 0, 32)
-ConfirmKeyBtn.Position = UDim2.fromOffset(12, 78)
+ConfirmKeyBtn.Size = UDim2.new(1, -24, 0, 30)
+ConfirmKeyBtn.Position = UDim2.fromOffset(12, 84)
 ConfirmKeyBtn.BackgroundColor3 = Colors.AccentRed
 ConfirmKeyBtn.Text = "Xác nhận"
 ConfirmKeyBtn.TextColor3 = Colors.TextWhite
@@ -1714,22 +2233,36 @@ local ConfirmCorner = Instance.new("UICorner")
 ConfirmCorner.CornerRadius = UDim.new(0, 6)
 ConfirmCorner.Parent = ConfirmKeyBtn
 
-local function unlockHub()
-	if isKeyUnlocked then return end
-	isKeyUnlocked = true
-	KeyFrame.Visible = false
-	KeyFrame:Destroy()
-
-	TopBannerLabel.Visible = true
-	FloatLogoBtn.Visible = true
-	MainFrame.Visible = true
-	MainScale.Scale = baseScale
+local keyAcceptedLock = false
+local function trySubmitKey()
+	if isHubReady or isLoadingPlaying or keyAcceptedLock or isMenuDestroyed then return end
+	local rawText = string.upper((KeyInput.Text or ""):gsub("%s+", ""))
+	if rawText == "ZENOHUB" then
+		keyAcceptedLock = true
+		sessionStartClock = os.clock()
+		KeyHintLbl.Text = "Key Accepted!"
+		KeyHintLbl.TextColor3 = Colors.GreenDot
+		KeyInputStroke.Color = Colors.GreenDot
+		ConfirmKeyBtn.BackgroundColor3 = Colors.GreenDot
+		ConfirmKeyBtn.TextColor3 = Color3.fromRGB(10, 15, 12)
+		task.delay(0.45, function()
+			if not isMenuDestroyed and KeyFrame and KeyFrame.Parent then
+				KeyFrame.Visible = false
+				KeyFrame:Destroy()
+			end
+			startLoadingAnimation()
+		end)
+	else
+		KeyHintLbl.Text = "Invalid Key! Please try again"
+		KeyHintLbl.TextColor3 = Colors.RedAlert
+		KeyInputStroke.Color = Colors.RedAlert
+	end
 end
 
-ConfirmKeyBtn.MouseButton1Click:Connect(unlockHub)
+ConfirmKeyBtn.MouseButton1Click:Connect(trySubmitKey)
 KeyInput.FocusLost:Connect(function(enterPressed)
 	if enterPressed then
-		unlockHub()
+		trySubmitKey()
 	end
 end)
 
@@ -1876,6 +2409,56 @@ local function getBestAimTarget(centerScreen)
 	return bestPart
 end
 
+local function applySilentAimRedirect()
+	if not State.AimSilent or not currentSilentTarget or not currentSilentTarget.Parent then
+		return
+	end
+	local targetPos = currentSilentTarget.Position
+	local originPos = Camera.CFrame.Position
+
+	pcall(function()
+		if Mouse then
+			local screenPos = Camera:WorldToViewportPoint(targetPos)
+			Mouse.Hit = CFrame.new(targetPos)
+			Mouse.Target = currentSilentTarget
+			if screenPos then
+				Mouse.X = math.clamp(math.round(screenPos.X), 0, Camera.ViewportSize.X)
+				Mouse.Y = math.clamp(math.round(screenPos.Y), 0, Camera.ViewportSize.Y)
+			end
+		end
+	end)
+
+	pcall(function()
+		if hookmetamethod and getnamecallmethod then
+			-- Đã hỗ trợ hook nếu executor hỗ trợ; tránh hook lặp nhiều lần bằng flag toàn cục
+			if not getgenv().ZenoSilentHooked then
+				getgenv().ZenoSilentHooked = true
+				local oldNamecall
+				oldNamecall = hookmetamethod(game, "__namecall", function(self, ...)
+					local method = getnamecallmethod()
+					if State.AimSilent and currentSilentTarget and currentSilentTarget.Parent then
+						if method == "Raycast" and self == workspace then
+							local args = { ... }
+							if typeof(args[1]) == "Vector3" then
+								args[2] = (currentSilentTarget.Position - args[1]).Unit * 1000
+								return oldNamecall(self, table.unpack(args))
+							end
+						elseif method == "FindPartOnRay" or method == "FindPartOnRayWithIgnoreList" then
+							local args = { ... }
+							if typeof(args[1]) == "Ray" then
+								local rOrigin = args[1].Origin
+								args[1] = Ray.new(rOrigin, (currentSilentTarget.Position - rOrigin).Unit * 1000)
+								return oldNamecall(self, table.unpack(args))
+							end
+						end
+					end
+					return oldNamecall(self, ...)
+				end)
+			end
+		end
+	end)
+end
+
 local function getClosestOnScreenPart(centerScreen)
 	local bestPart = nil
 	local bestDist = math.huge
@@ -1941,6 +2524,7 @@ local elapsed = 0
 local lastSkillTime = 0
 
 RunService.RenderStepped:Connect(function(dt)
+	if isMenuDestroyed then return end
 	Camera = workspace.CurrentCamera
 	if not Camera then return end
 
@@ -1965,11 +2549,24 @@ RunService.RenderStepped:Connect(function(dt)
 		StatsLabel.Text = string.format("%d FPS · %dms", fps, ping)
 		GreenDot.BackgroundColor3 = (fps >= 45) and Colors.GreenDot or Colors.RedAlert
 		updateLineGraph(fps)
+
+		if isHubReady then
+			KeyRemainingLbl.Text = "Vĩnh viễn"
+
+			local playedSec = math.floor(os.clock() - sessionStartClock)
+			local pm = math.floor(playedSec / 60)
+			local ps = playedSec % 60
+			SessionTimeLbl.Text = string.format("%02dm %02ds", pm, ps)
+
+			ServerInfoLbl.Text = string.format("Người chơi: %d/%d · %s", #Players:GetPlayers(), Players.MaxPlayers, UserInputService.TouchEnabled and "Mobile" or "PC")
+		end
+
 		frames = 0
 		elapsed = 0
 	end
 
-	if not isKeyUnlocked then
+	if not isHubReady then
+		currentSilentTarget = nil
 		if FOVCircle then FOVCircle.Visible = false end
 		if SingleCrossBeam then SingleCrossBeam.Visible = false end
 		if ESPCountText then ESPCountText.Visible = false end
@@ -1989,9 +2586,14 @@ RunService.RenderStepped:Connect(function(dt)
 	end
 
 	local aimTargetPart = getBestAimTarget(center)
+	currentSilentTarget = State.AimSilent and aimTargetPart or nil
 
 	if State.AimBot and aimTargetPart then
 		Camera.CFrame = CFrame.lookAt(Camera.CFrame.Position, aimTargetPart.Position)
+	end
+
+	if State.AimSilent and currentSilentTarget then
+		applySilentAimRedirect()
 	end
 
 	if SingleCrossBeam then
@@ -2126,7 +2728,8 @@ end)
 
 task.spawn(function()
 	while task.wait(0.08) do
-		if not isKeyUnlocked then
+		if isMenuDestroyed then break end
+		if not isHubReady then
 			continue
 		end
 
